@@ -37,6 +37,11 @@ public class MainActivity extends Activity {
     private boolean listening = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
+    private final String[] VERBS = {
+        "افتحلي", "افتحي", "افتح", "فتح", "شغلي", "شغل",
+        "روح", "ادخل", "ابي", "ابغي"
+    };
+
     private final String[][] APPS = {
         {"واتس|whatsapp", "com.whatsapp", "com.whatsapp.w4b"},
         {"يوتيوب|يوتوب|youtube", "com.google.android.youtube"},
@@ -62,7 +67,7 @@ public class MainActivity extends Activity {
         status = new TextView(this);
         status.setTextSize(20);
         status.setGravity(Gravity.CENTER);
-        status.setText("اضغط الزر مرة وحدة وبعدها قل أوامرك\nمثال: افتح واتساب\nاتصل 0501234567\nشغل الكشاف\nمنبه الساعة 7");
+        status.setText("اضغط الزر مرة وحدة وبعدها قل أوامرك\nمثال: واتساب\nاتصل 0501234567\nشغل الكشاف\nمنبه الساعة 7");
 
         result = new TextView(this);
         result.setTextSize(18);
@@ -114,9 +119,17 @@ public class MainActivity extends Activity {
             ArrayList<String> r = results.getStringArrayList(
                 SpeechRecognizer.RESULTS_RECOGNITION);
             if (r != null && !r.isEmpty()) {
-                String text = r.get(0);
-                result.setText("سمعت: " + text);
-                handle(text);
+                result.setText("سمعت: " + r.get(0));
+                boolean ok = false;
+                for (String c : r) {
+                    if (handle(c)) {
+                        ok = true;
+                        break;
+                    }
+                }
+                if (!ok) {
+                    say("ما فهمت الأمر: " + r.get(0));
+                }
             }
             restart();
         }
@@ -141,6 +154,7 @@ public class MainActivity extends Activity {
         recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
             RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA");
+        recIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
 
         recognizer = SpeechRecognizer.createSpeechRecognizer(this);
         recognizer.setRecognitionListener(listener);
@@ -203,33 +217,51 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    private void handle(String t) {
+    private boolean handle(String t) {
         String n = norm(t);
+
+        if (n.contains("قفل") || n.contains("اقفل")
+                || ((n.contains("اطف") || n.contains("سكر")) && (n.contains("شاشه") || n.contains("جوال")))) {
+            say("قفل الجوال وإطفاء الشاشة يحتاجان صلاحية خاصة، نضيفها في الخطوة الجاية");
+            return true;
+        }
 
         if (n.contains("كشاف") || n.contains("فلاش")) {
             boolean off = n.contains("اطف") || n.contains("سكر")
                 || n.contains("اغلق") || n.contains("وقف");
             torch(!off);
-        } else if (n.contains("اتصل")) {
+            return true;
+        }
+
+        if (n.contains("اتصل")) {
             String num = digits(t);
             if (num.isEmpty()) {
                 say("ما سمعت الرقم");
             } else {
                 call(num);
             }
-        } else if (n.contains("منبه")) {
-            alarm(t);
-        } else if (n.startsWith("افتح") || n.startsWith("فتح") || n.startsWith("شغل")) {
-            String rest = t.trim();
-            int sp = rest.indexOf(' ');
-            if (sp > 0) {
-                openApp(rest.substring(sp + 1).trim());
-            } else {
-                say("أي تطبيق تبي أفتح؟");
-            }
-        } else {
-            say("ما فهمت الأمر: " + t);
+            return true;
         }
+
+        if (n.contains("منبه")) {
+            alarm(t);
+            return true;
+        }
+
+        boolean hasVerb = false;
+        String rest = n;
+        for (String v : VERBS) {
+            if (n.startsWith(v)) {
+                hasVerb = true;
+                rest = n.substring(v.length());
+                break;
+            }
+        }
+        int words = t.trim().split("\\s+").length;
+        if (hasVerb || words <= 3) {
+            return openApp(rest);
+        }
+        return false;
     }
 
     private void torch(boolean on) {
@@ -269,12 +301,14 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void openApp(String raw) {
-        String n = norm(raw);
+    private boolean openApp(String n) {
+        if (n.length() < 2) {
+            return false;
+        }
 
         if (n.contains("اعدادات") || n.contains("settings")) {
             startActivity(new Intent(Settings.ACTION_SETTINGS));
-            return;
+            return true;
         }
         if (n.contains("كاميرا") || n.contains("camera")) {
             try {
@@ -282,7 +316,7 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 say("تعذر فتح الكاميرا");
             }
-            return;
+            return true;
         }
 
         PackageManager pm = getPackageManager();
@@ -300,13 +334,13 @@ public class MainActivity extends Activity {
                     Intent in = pm.getLaunchIntentForPackage(app[i]);
                     if (in != null) {
                         startActivity(in);
-                        return;
+                        return true;
                     }
                 }
             }
         }
 
-        if (n.length() >= 2) {
+        if (n.length() >= 3) {
             List<ApplicationInfo> apps = pm.getInstalledApplications(0);
             for (ApplicationInfo a : apps) {
                 String label = norm(pm.getApplicationLabel(a).toString());
@@ -314,12 +348,12 @@ public class MainActivity extends Activity {
                     Intent in = pm.getLaunchIntentForPackage(a.packageName);
                     if (in != null) {
                         startActivity(in);
-                        return;
+                        return true;
                     }
                 }
             }
         }
-        say("ما لقيت تطبيق: " + raw);
+        return false;
     }
 
     private void say(String s) {
