@@ -34,17 +34,28 @@ import java.util.List;
 
 public class VoiceService extends Service {
 
+    // اسم المساعد. إذا تبي اسم ثاني غيّر الكلمة بين العلامتين فقط
+    private static final String WAKE = "نجار";
+    private static final long AWAKE_MS = 8000;
+
     private static final String CH = "voice_channel";
     private SpeechRecognizer recognizer;
     private Intent recIntent;
     private boolean listening = false;
+    private long awakeUntil = 0;
     private View overlay;
     private Notification.Builder nb;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private final String[] VERBS = {
         "افتحلي", "افتحي", "افتح", "فتح", "شغلي", "شغل",
-        "روح", "ادخل", "ابي", "ابغي"
+        "روح", "ادخل", "دخل", "وديني", "طلعلي",
+        "ابي", "ابغي", "ابغى", "بدي"
+    };
+
+    private final String[] CLOSE_WORDS = {
+        "اغلق", "سكر", "قفل", "اطف", "طفي", "اخرج",
+        "اطلع", "ارجع", "رجوع", "الرئيسيه"
     };
 
     private final String[][] APPS = {
@@ -94,7 +105,7 @@ public class VoiceService extends Service {
 
         nb.setSmallIcon(android.R.drawable.ic_btn_speak_now)
           .setContentTitle("تطبيق الصوت يستمع")
-          .setContentText("قل أمرك، مثال: واتساب")
+          .setContentText("قل: " + WAKE + " ثم أمرك. مثال: " + WAKE + " افتح واتساب")
           .setOngoing(true)
           .setOnlyAlertOnce(true)
           .addAction(android.R.drawable.ic_menu_close_clear_cancel, "إيقاف", pi);
@@ -168,17 +179,7 @@ public class VoiceService extends Service {
             ArrayList<String> r = results.getStringArrayList(
                 SpeechRecognizer.RESULTS_RECOGNITION);
             if (r != null && !r.isEmpty()) {
-                updateNote("سمعت: " + r.get(0));
-                boolean ok = false;
-                for (String c : r) {
-                    if (handle(c)) {
-                        ok = true;
-                        break;
-                    }
-                }
-                if (!ok) {
-                    updateNote("ما فهمت: " + r.get(0));
-                }
+                process(r);
             }
             restart();
         }
@@ -231,6 +232,8 @@ public class VoiceService extends Service {
         super.onDestroy();
     }
 
+    // ---------- أدوات فهم الكلام ----------
+
     private String norm(String s) {
         return s.toLowerCase()
             .replace(" ", "")
@@ -238,7 +241,66 @@ public class VoiceService extends Service {
             .replace("إ", "ا")
             .replace("آ", "ا")
             .replace("ة", "ه")
-            .replace("ى", "ي");
+            .replace("ى", "ي")
+            .replace("ؤ", "و")
+            .replace("ئ", "ي");
+    }
+
+    private int lev(String a, String b) {
+        int[] prev = new int[b.length() + 1];
+        int[] cur = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) prev[j] = j;
+        for (int i = 1; i <= a.length(); i++) {
+            cur[0] = i;
+            for (int j = 1; j <= b.length(); j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                cur[j] = Math.min(Math.min(cur[j - 1] + 1, prev[j] + 1),
+                    prev[j - 1] + cost);
+            }
+            int[] tmp = prev;
+            prev = cur;
+            cur = tmp;
+        }
+        return prev[b.length()];
+    }
+
+    // هل الكلمة موجودة في النص (مع التسامح بغلطة حرف)
+    private boolean has(String n, String kw) {
+        kw = norm(kw);
+        if (n.contains(kw)) return true;
+        int k = kw.length();
+        if (k < 4) return false;
+        for (int len = k - 1; len <= k + 1; len++) {
+            for (int i = 0; i + len <= n.length(); i++) {
+                if (lev(n.substring(i, i + len), kw) <= 1) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasAny(String n, String... kws) {
+        for (String k : kws) {
+            if (has(n, k)) return true;
+        }
+        return false;
+    }
+
+    // يرجع null إذا ما سمع الاسم، وإلا يرجع الكلام اللي بعد الاسم
+    private String afterWake(String t) {
+        String w = norm(WAKE);
+        String[] tk = t.trim().split("\\s+");
+        for (int i = 0; i < tk.length && i < 3; i++) {
+            String x = norm(tk[i]);
+            if (x.isEmpty()) continue;
+            if (x.contains(w) || lev(x, w) <= 1) {
+                StringBuilder sb = new StringBuilder();
+                for (int j = i + 1; j < tk.length; j++) {
+                    sb.append(tk[j]).append(' ');
+                }
+                return sb.toString().trim();
+            }
+        }
+        return null;
     }
 
     private String digits(String s) {
@@ -251,6 +313,56 @@ public class VoiceService extends Service {
             }
         }
         return sb.toString();
+    }
+
+    // ---------- معالجة الكلام ----------
+
+    private void process(ArrayList<String> r) {
+        long now = System.currentTimeMillis();
+        String heard = r.get(0);
+
+        boolean woke = false;
+        boolean emptyWake = false;
+        boolean tried = false;
+
+        for (String c : r) {
+            String a = afterWake(c);
+            if (a == null) continue;
+            woke = true;
+            if (a.isEmpty()) {
+                emptyWake = true;
+                continue;
+            }
+            tried = true;
+            if (handle(a)) {
+                awakeUntil = 0;
+                return;
+            }
+        }
+
+        if (woke) {
+            if (emptyWake && !tried) {
+                awakeUntil = now + AWAKE_MS;
+                updateNote("🎤 نعم؟ قل أمرك...");
+            } else {
+                say("ما فهمت: " + heard);
+            }
+            return;
+        }
+
+        if (now < awakeUntil) {
+            for (String c : r) {
+                if (handle(c)) {
+                    awakeUntil = 0;
+                    return;
+                }
+            }
+            say("ما فهمت: " + heard);
+            awakeUntil = 0;
+            return;
+        }
+
+        updateNote("سمعت: " + heard + " (ما قلت " + WAKE + ")");
     }
 
     private void go(Intent in) {
@@ -267,49 +379,41 @@ public class VoiceService extends Service {
             return true;
         }
 
-        if (n.contains("قفل") || n.contains("اقفل")
-                || ((n.contains("اطف") || n.contains("سكر"))
-                    && (n.contains("شاشه") || n.contains("جوال")))) {
-            say("قفل الجوال وإطفاء الشاشة نضيفهم في الخطوة الجاية");
-            return true;
-        }
-
-        if (n.contains("كشاف") || n.contains("فلاش")) {
-            boolean off = n.contains("اطف") || n.contains("سكر")
-                || n.contains("اغلق") || n.contains("وقف");
+        if (hasAny(n, "كشاف", "فلاش")) {
+            boolean off = hasAny(n, "اطف", "طفي", "سكر", "اغلق", "وقف", "اقفل");
             torch(!off);
             return true;
         }
 
-        if (n.contains("اتصل")) {
+        if (hasAny(n, CLOSE_WORDS)) {
+            say("الإغلاق والرجوع وقفل الجوال تحتاج خدمة إمكانية الوصول، نضيفها في الخطوة الجاية");
+            return true;
+        }
+
+        if (hasAny(n, "اتصل", "كلم", "اتصال")) {
             String num = digits(t);
             if (num.isEmpty()) {
-                say("ما سمعت الرقم");
+                say("قل الرقم مع الأمر. الاتصال بالاسم نضيفه في الخطوة الجاية");
             } else {
                 call(num);
             }
             return true;
         }
 
-        if (n.contains("منبه")) {
+        if (hasAny(n, "منبه", "نبهني", "صحيني")) {
             alarm(t);
             return true;
         }
 
-        boolean hasVerb = false;
         String rest = n;
         for (String v : VERBS) {
-            if (n.startsWith(v)) {
-                hasVerb = true;
-                rest = n.substring(v.length());
+            String vn = norm(v);
+            if (n.startsWith(vn)) {
+                rest = n.substring(vn.length());
                 break;
             }
         }
-        int words = t.trim().split("\\s+").length;
-        if (hasVerb || words <= 3) {
-            return openApp(rest);
-        }
-        return false;
+        return openApp(rest);
     }
 
     private void torch(boolean on) {
@@ -354,11 +458,11 @@ public class VoiceService extends Service {
             return false;
         }
 
-        if (n.contains("اعدادات") || n.contains("settings")) {
+        if (hasAny(n, "اعدادات", "settings")) {
             go(new Intent(Settings.ACTION_SETTINGS));
             return true;
         }
-        if (n.contains("كاميرا") || n.contains("camera")) {
+        if (hasAny(n, "كاميرا", "camera")) {
             try {
                 go(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA));
             } catch (Exception e) {
@@ -372,7 +476,7 @@ public class VoiceService extends Service {
         for (String[] app : APPS) {
             boolean match = false;
             for (String k : app[0].split("\\|")) {
-                if (n.contains(norm(k))) {
+                if (has(n, k)) {
                     match = true;
                     break;
                 }
