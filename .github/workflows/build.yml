@@ -20,7 +20,7 @@ jobs:
           gradle-version: 8.7
 
       - name: Build
-        run: gradle assembleDebug
+        run: if [ -f patch.sh ]; then bash patch.sh; fi && gradle assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
