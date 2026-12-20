@@ -1024,3 +1024,11 @@ public class VoiceService extends Service {
 EOF
 
 echo "files written"
+python3 - << 'PY'
+import re
+p = "app/src/main/AndroidManifest.xml"
+s = open(p, encoding="utf-8").read()
+s2 = re.sub(r'<service\s+android:name="\.AssistService".*?</service>', '', s, flags=re.S)
+open(p, "w", encoding="utf-8").write(s2)
+print("accessibility service removed for test")
+PY
